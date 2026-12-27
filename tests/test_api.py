@@ -70,3 +70,15 @@ def test_my_team_sends_token_and_is_not_cached(tmp_path, monkeypatch):
     client.get_my_team(7)
     assert client.session.calls[0][1] == {"X-Api-Authorization": "Bearer abc"}
     assert list(tmp_path.iterdir()) == []
+
+
+def test_double_gameweek_splits_points_exactly_and_shares_other_stats(tmp_path):
+    body = b"""{"elements": [{"id": 1, "stats": {"minutes": 120, "threat": "8.0"},
+      "explain": [
+        {"fixture": 5, "stats": [{"identifier": "minutes", "points": 2, "value": 90}]},
+        {"fixture": 6, "stats": [{"identifier": "minutes", "points": 1, "value": 30}]}
+      ]}]}"""
+    rows = make_client(tmp_path, (200, body)).get_gameweek_points(3)
+    assert rows["points"].tolist() == [2, 1]
+    assert rows["minutes"].tolist() == [90, 30]
+    assert rows["threat"].tolist() == [4.0, 4.0]

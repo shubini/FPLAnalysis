@@ -18,7 +18,11 @@ dependencies = [
     "pandas>=2.3.3",
     "requests>=2.33.1",
     "python-dotenv>=1.0",
+    "scikit-learn>=1.5",
 ]
+
+[project.scripts]
+fpl-rank = "FPL_Analysis.cli:main"
 
 [dependency-groups]
 dev = [

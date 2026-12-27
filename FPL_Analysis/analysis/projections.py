@@ -20,8 +20,20 @@ def project(players, teams, history, fixtures, next_event, horizon=5):
     last_event = int(fixtures["event"].max())
     events = list(range(next_event, min(next_event + horizon, last_event + 1)))
     form = players["id"].map(form_scores(history, teams)).fillna(0.0)
+    ease = fixture_ease(fixtures, teams, events)
+    next_ease = fixture_ease(fixtures, teams, events[:1])
+    return projection_table(
+        players,
+        teams,
+        form,
+        epoints=form * players["team"].map(ease),
+        next_epoints=form * players["team"].map(next_ease),
+    )
+
+
+def projection_table(players, teams, form, epoints, next_epoints):
+    """The table shared by every projection method, best first."""
     cost = players["now_cost"] / 10
-    epoints = form * players["team"].map(fixture_ease(fixtures, teams, events))
     table = pd.DataFrame(
         {
             "id": players["id"],
@@ -31,8 +43,7 @@ def project(players, teams, history, fixtures, next_event, horizon=5):
             "cost": cost,
             "form": form,
             "epoints": epoints,
-            "next_epoints": form
-            * players["team"].map(fixture_ease(fixtures, teams, events[:1])),
+            "next_epoints": next_epoints,
             "value": epoints / cost,
             "status": players["status"],
             "chance_next": players["chance_of_playing_next_round"],

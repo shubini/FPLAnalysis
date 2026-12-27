@@ -23,7 +23,7 @@ def add_opponents(points, players, fixtures):
     merged["opponent"] = (
         merged["team_a"].where(at_home, merged["team_h"]).where(at_home | away)
     )
-    return merged[["player_id", "event", "fixture", "points", "opponent"]]
+    return merged.drop(columns=["team", "team_h", "team_a"])
 
 
 def form_scores(history, teams, recent_matches=3, older_weight=1.0):

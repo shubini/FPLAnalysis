@@ -51,18 +51,35 @@ class FPLClient:
         return self._get(f"element-summary/{player_id}/")
 
     def get_gameweek_points(self, event):
-        """Every player's points in a gameweek, one row per player per fixture."""
-        rows = [
-            {
-                "player_id": player["id"],
-                "event": event,
-                "fixture": match["fixture"],
-                "points": sum(stat["points"] for stat in match["stats"]),
-            }
-            for player in self._get(f"event/{event}/live/")["elements"]
-            for match in player["explain"]
-        ]
-        return pd.DataFrame(rows, columns=["player_id", "event", "fixture", "points"])
+        """Every player's points and match stats, one row per player per fixture.
+
+        FPL splits points and minutes by fixture but only totals the other stats,
+        so in a double gameweek those are shared evenly between the matches.
+        """
+        rows = []
+        for player in self._get(f"event/{event}/live/")["elements"]:
+            matches = player["explain"]
+            for match in matches:
+                rows.append(
+                    {
+                        **{
+                            name: float(value) / len(matches)
+                            for name, value in player["stats"].items()
+                        },
+                        "player_id": player["id"],
+                        "event": event,
+                        "fixture": match["fixture"],
+                        "points": sum(stat["points"] for stat in match["stats"]),
+                        "minutes": sum(
+                            stat["value"]
+                            for stat in match["stats"]
+                            if stat["identifier"] == "minutes"
+                        ),
+                    }
+                )
+        return pd.DataFrame(
+            rows, columns=None if rows else ["player_id", "event", "fixture", "points"]
+        )
 
     def get_my_team(self, entry_id):
         """Your own squad. Needs FPL_API_TOKEN in the environment or .env."""
