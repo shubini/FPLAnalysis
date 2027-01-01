@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling >= 1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["FPL_Analysis"]
+
+[project]
+name = "FPL_Analysis"
+version = "0.1.0"
+requires-python = ">= 3.10" 
+description = "A Python package for analyzing Fantasy Premier League data."
+authors = [
+    {name = "Shuaib Ahmed", email = "shuaib2001.sa@gmail.com"}
+]
+license = {text = "MIT"}
+dependencies = [
+    "pandas>=2.3.3",
+    "requests>=2.33.1",
+    "python-dotenv>=1.0",
+    "scikit-learn>=1.5",
+]
+
+[project.scripts]
+fpl-rank = "FPL_Analysis.cli:main"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.0",
+    "pytest>=8.0",
+    "ruff>=0.15.8",
+]
