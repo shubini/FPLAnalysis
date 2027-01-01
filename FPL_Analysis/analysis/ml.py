@@ -1,14 +1,16 @@
 """Machine learning projections, trained on the last five completed seasons.
 
 The model predicts a player's points in one match from what was known before a
-gameweek: their recent and season stats, price and ownership, both teams' results,
+gameweek: their recent and season stats, price, ownership and transfers, both teams' results,
 and home or away. Matches up to five gameweeks ahead are predicted directly.
 
 Run `uv run python -m FPL_Analysis.analysis.ml` to test it on this season, which
 it is never trained on.
 """
 
+import hashlib
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import joblib
 import pandas as pd
@@ -24,7 +26,7 @@ from FPL_Analysis.analysis.backtest import (
     predict,
     score,
 )
-from FPL_Analysis.analysis.features import FeatureBuilder
+from FPL_Analysis.analysis.features import FeatureBuilder, transfer_share
 from FPL_Analysis.analysis.form import form_scores
 from FPL_Analysis.analysis.projections import (
     POSITIONS,
@@ -34,19 +36,38 @@ from FPL_Analysis.analysis.projections import (
 from FPL_Analysis.api.api import DEFAULT_CACHE_DIR, FPLClient
 
 MAX_HORIZON = 5
-MODEL_PATH = DEFAULT_CACHE_DIR / f"model-v1-sklearn-{sklearn.__version__}.joblib"
+NEXT_GAMEWEEK_WEIGHT = 3
+SETTINGS = {
+    "learning_rate": 0.03,
+    "max_iter": 200,
+    "max_leaf_nodes": 15,
+    "min_samples_leaf": 1000,
+    "max_features": 0.3,
+    "l2_regularization": 10,
+    "random_state": 0,
+}
+# All the code that loads past seasons, builds inputs and trains the model.
+TRAINING_CODE = [
+    Path(__file__).with_name(name)
+    for name in ("backtest.py", "features.py", "ml.py", "table.py")
+]
+
+
+def model_path(code=TRAINING_CODE):
+    """Where the model is saved, named after the code that trains it.
+
+    Any edit to that code gives a new name, so a stale model is never used. That
+    means some needless retraining, but no list of settings to keep up to date.
+    """
+    design = hashlib.sha256(sklearn.__version__.encode())
+    for file in code:
+        design.update(hashlib.sha256(file.read_bytes()).digest())
+    return DEFAULT_CACHE_DIR / f"model-{design.hexdigest()[:12]}.joblib"
 
 
 def make_model():
-    """Small trees: larger ones, and ridge regression, did worse on past seasons."""
-    return HistGradientBoostingRegressor(
-        learning_rate=0.05,
-        max_iter=100,
-        max_leaf_nodes=8,
-        min_samples_leaf=300,
-        l2_regularization=10,
-        random_state=0,
-    )
+    """Many small, slow-learning trees, tuned on past seasons only."""
+    return HistGradientBoostingRegressor(**SETTINGS)
 
 
 def season_samples(history, fixtures):
@@ -56,10 +77,13 @@ def season_samples(history, fixtures):
     keys, inputs = [], []
     for event in range(2, int(history["event"].max()) + 1):
         window = history[history["event"].between(event, event + MAX_HORIZON - 1)]
-        # Price and ownership as they stood when predicting, not at the match.
+        # Price, ownership and transfers as they stood when predicting, not at the match.
         known = ordered[ordered["event"] <= event].groupby("player_id")
-        window = window.drop(columns=["cost", "owned"]).join(
-            known[["cost", "owned"]].last(), on="player_id"
+        moves = history[history["event"] == event].drop_duplicates("player_id")
+        window = (
+            window.drop(columns=["cost", "owned", "transfer_share"])
+            .join(known[["cost", "owned"]].last(), on="player_id")
+            .join(moves.set_index("player_id")["transfer_share"], on="player_id")
         )
         inputs.append(builder.build(window, event))
         keys.append(window[["player_id", "points"]].assign(predicted_at=event))
@@ -78,11 +102,16 @@ def train(seasons=PAST_SEASONS):
         samples = list(pool.map(past_samples, seasons))
     inputs = pd.concat([x for x, _ in samples])
     points = pd.concat([keys["points"] for _, keys in samples])
-    return make_model().fit(inputs, points)
+    # Injuries and rotation make later gameweeks noisier, so learn less from them.
+    weights = (
+        inputs["gameweeks_ahead"].eq(0).map({True: NEXT_GAMEWEEK_WEIGHT, False: 1})
+    )
+    return make_model().fit(inputs, points, sample_weight=weights)
 
 
-def load_model(path=MODEL_PATH):
+def load_model():
     """The trained model, training and saving it the first time."""
+    path = model_path()
     if path.exists():
         return joblib.load(path)
     model = train()
@@ -107,6 +136,7 @@ def upcoming_matches(players, fixtures, events):
             for team, opponent in (("team_h", "team_a"), ("team_a", "team_h"))
         ]
     )
+    net_transfers = players["transfers_in_event"] - players["transfers_out_event"]
     squad = pd.DataFrame(
         {
             "player_id": players["id"],
@@ -114,6 +144,7 @@ def upcoming_matches(players, fixtures, events):
             "position": players["element_type"].map(POSITIONS),
             "cost": players["now_cost"] / 10,
             "owned": players["selected_by_percent"].astype(float),
+            "transfer_share": transfer_share(net_transfers, players["id"] * 0),
         }
     )
     return squad.merge(sides, on="team")

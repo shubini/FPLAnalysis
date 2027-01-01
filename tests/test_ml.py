@@ -1,8 +1,13 @@
 import pandas as pd
 import pytest
 
-from FPL_Analysis.analysis.features import STATS, FeatureBuilder
-from FPL_Analysis.analysis.ml import build_ml_projections, season_samples
+from FPL_Analysis.analysis.features import STATS, FeatureBuilder, transfer_share
+from FPL_Analysis.analysis.ml import (
+    TRAINING_CODE,
+    build_ml_projections,
+    model_path,
+    season_samples,
+)
 
 # Four teams, one player each (player id = team id), over three gameweeks.
 FIXTURES = pd.DataFrame(
@@ -43,6 +48,7 @@ def season():
             "position": "MID",
             "cost": 5.0 + m.event,
             "owned": 10.0,
+            "transfer_share": 1.0,
         }
         for m in FIXTURES[FIXTURES["finished"]].itertuples()
         for team, other, home in (
@@ -78,7 +84,7 @@ def test_stats_recorded_as_zero_count_as_missing():
     history = season().assign(expected_goals=0.0)
     inputs, _ = season_samples(history, FIXTURES)
     assert inputs["expected_goals_season"].isna().all()
-    assert inputs["goals_scored_season"].notna().all()
+    assert inputs["points_season"].notna().all()
 
 
 class FakeClient:
@@ -91,6 +97,8 @@ class FakeClient:
                 "element_type": 3,
                 "now_cost": 50,
                 "selected_by_percent": "10.0",
+                "transfers_in_event": 5,
+                "transfers_out_event": 1,
                 "status": "a",
                 "chance_of_playing_next_round": None,
             }
@@ -129,3 +137,23 @@ def test_live_projections_add_doubles_and_blanks():
 def test_horizon_is_limited():
     with pytest.raises(ValueError, match="at most 5"):
         build_ml_projections(FakeClient(), 6)
+
+
+def test_transfer_share_is_the_same_midweek_and_at_the_deadline():
+    event = pd.Series([1, 1, 1])
+    final = transfer_share(pd.Series([300, -100, -200]), event)
+    assert final.tolist() == pytest.approx([100, -100 / 3, -200 / 3])
+    midweek = transfer_share(pd.Series([30, -10, -20]), event)
+    assert midweek.tolist() == pytest.approx(final.tolist())
+    assert transfer_share(pd.Series([0, 0, 0]), event).isna().all()
+
+
+@pytest.mark.parametrize("edited", [file.name for file in TRAINING_CODE])
+def test_editing_training_code_gives_a_new_model_file(tmp_path, edited):
+    copies = [tmp_path / file.name for file in TRAINING_CODE]
+    for file, copy in zip(TRAINING_CODE, copies):
+        copy.write_bytes(file.read_bytes())
+    assert model_path(copies) == model_path()
+    with (tmp_path / edited).open("a") as file:
+        file.write("\n# edited")
+    assert model_path(copies) != model_path()

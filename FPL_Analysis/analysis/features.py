@@ -27,6 +27,62 @@ STATS = [
 LATE_STATS = STATS[-4:]
 PLAYER_WINDOWS = {"last3": 3, "last10": 10, "season": 100}
 TEAM_WINDOWS = {"last6": 6, "season": 100}
+SMOOTHED = ["points", "minutes", "goal_involvement", "bps"]
+HALF_LIVES = [3, 8]  # Matches until a result counts half as much.
+# The inputs that earned their place on past seasons.
+INPUTS = [
+    "points_last10",
+    "minutes_last10",
+    "clean_sheets_last10",
+    "saves_last10",
+    "bps_last10",
+    "creativity_last10",
+    "threat_last10",
+    "expected_goals_last10",
+    "expected_assists_last10",
+    "defensive_contribution_last10",
+    "points_season",
+    "minutes_season",
+    "clean_sheets_season",
+    "saves_season",
+    "bps_season",
+    "creativity_season",
+    "threat_season",
+    "expected_goals_season",
+    "expected_assists_season",
+    "defensive_contribution_season",
+    "minutes_last1",
+    "minutes_last3",
+    "gameweeks_ahead",
+    "home",
+    "position",
+    "cost",
+    "owned",
+    "team_place",
+    "opponent_place",
+    "matches",
+    "team_scored_season",
+    "team_conceded_season",
+    "team_xg_season",
+    "team_xg_against_season",
+    "opponent_scored_season",
+    "opponent_conceded_season",
+    "opponent_xg_season",
+    "opponent_xg_against_season",
+    "transfer_share",
+    "transfer_share_per_owned",
+    "points_smooth3",
+    "points_smooth8",
+    "minutes_smooth3",
+    "minutes_smooth8",
+    "goal_involvement_smooth3",
+    "goal_involvement_smooth8",
+    "bps_smooth3",
+    "bps_smooth8",
+    "attack",
+    "threatened",
+    "place_gap",
+]
 POSITION_CODES = {"GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}
 
 
@@ -62,6 +118,13 @@ def player_states(history):
     rows["full_match"] = (rows["minutes"] >= 60).astype(float)
     columns = ["points", "full_match", *STATS]
     states = rolling_means(rows, "player_id", columns, PLAYER_WINDOWS)
+    rows["goal_involvement"] = rows["expected_goals"] + rows["expected_assists"]
+    grouped = rows.groupby("player_id")
+    for column in SMOOTHED:
+        for half_life in HALF_LIVES:
+            states[f"{column}_smooth{half_life}"] = grouped[column].transform(
+                lambda values, h=half_life: values.ewm(halflife=h).mean()
+            )
     states["minutes_last1"] = rows["minutes"]
     states["matches"] = rows.groupby("player_id").cumcount() + 1
     return pd.concat([rows[["player_id", "event"]], states], axis=1)
@@ -116,7 +179,7 @@ class FeatureBuilder:
         """Inputs for `upcoming` matches, knowing only results before `event`.
 
         `upcoming` has one row per player per match, with player_id, event, team,
-        opponent, home, position, cost (£m) and owned (percent).
+        opponent, home, position, cost (£m), owned (percent) and transfer_share.
         """
         teams = latest(self.teams, "team", event)
         places = league_table(self.fixtures, event).set_index("id")["position"]
@@ -140,4 +203,31 @@ class FeatureBuilder:
             teams.reindex(rows["opponent"]).add_prefix("opponent_"),
         ]
         joined = pd.concat([p.reset_index(drop=True) for p in parts], axis=1)
-        return joined.fillna({"matches": 0}).astype(float)
+        joined = joined.fillna({"matches": 0}).astype(float)
+        joined["transfer_share"] = rows["transfer_share"].astype(float)
+        joined["transfer_share_per_owned"] = joined["transfer_share"] / (
+            joined["owned"] + 0.5
+        )
+        # Goals each side can expect: what one creates plus what the other allows.
+        joined["attack"] = expected(joined, "team_", "opponent_")
+        joined["threatened"] = expected(joined, "opponent_", "team_")
+        joined["place_gap"] = joined["opponent_place"] - joined["team_place"]
+        return joined[INPUTS]
+
+
+def expected(inputs, attacker, defender):
+    """Goals per match for one side, by expected goals where recorded."""
+    created = inputs[f"{attacker}xg_season"].fillna(inputs[f"{attacker}scored_season"])
+    allowed = inputs[f"{defender}xg_against_season"].fillna(
+        inputs[f"{defender}conceded_season"]
+    )
+    return created + allowed
+
+
+def transfer_share(net_transfers, event):
+    """Net transfers as a percentage of that gameweek's transfers.
+
+    A share, unlike a count, means the same midweek as at the deadline.
+    """
+    total = net_transfers.abs().groupby(event).transform("sum") / 2
+    return (100 * net_transfers / total).where(total > 0)

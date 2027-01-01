@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from FPL_Analysis.analysis.fixtures import fixture_ease_weight
-from FPL_Analysis.analysis.features import STATS
+from FPL_Analysis.analysis.features import STATS, transfer_share
 from FPL_Analysis.analysis.form import form_scores
 from FPL_Analysis.analysis.projections import POSITIONS
 from FPL_Analysis.analysis.table import league_table
@@ -151,6 +151,7 @@ def load_past_season(season):
             "home": matches["was_home"].astype(bool),
             "cost": matches["value"] / 10,
             "selected": matches["selected"],
+            "net_transfers": matches["transfers_balance"],
         }
     )
     stats = matches.reindex(columns=[s for s in STATS if s != "minutes"])
@@ -158,7 +159,7 @@ def load_past_season(season):
 
 
 def finish_history(history, fixtures):
-    """Add each player's team at the time and the share of managers owning them."""
+    """Add each player's team at the time, ownership and share of transfers."""
     sides = history["fixture"].map(fixtures.set_index("id")["team_h"])
     away = history["fixture"].map(fixtures.set_index("id")["team_a"])
     history["team"] = sides.where(history["home"], away).astype(int)
@@ -167,7 +168,13 @@ def finish_history(history, fixtures):
     once = history.drop_duplicates(["player_id", "event"])
     managers = (once.groupby("event")["selected"].sum() / 15).cummax()
     history["owned"] = 100 * history["selected"] / history["event"].map(managers)
-    return history.drop(columns="selected")
+    share = transfer_share(once["net_transfers"], once["event"])
+    keys = pd.MultiIndex.from_frame(once[["player_id", "event"]])
+    history = history.join(
+        pd.Series(share.to_numpy(), keys, name="transfer_share"),
+        on=["player_id", "event"],
+    )
+    return history.drop(columns=["selected", "net_transfers"])
 
 
 def load_current_season(client=None):
@@ -195,6 +202,7 @@ def load_current_season(client=None):
             "home": matches["was_home"].astype(bool),
             "cost": matches["value"] / 10,
             "selected": matches["selected"],
+            "net_transfers": matches["transfers_balance"],
         }
     )
     stats = matches[STATS].astype(float)
